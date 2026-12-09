@@ -16,71 +16,67 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-
-      - name: Fix project structure
+      - name: Build APK Without Gradle
+        shell: bash
         run: |
-          mkdir -p app/src/main/java/com/poolcoach/overlay
-          cp MainActivity.java app/src/main/java/com/poolcoach/overlay/
-          cp OverlayService.java app/src/main/java/com/poolcoach/overlay/
-          cp AndroidManifest.xml app/src/main/
+          set -euo pipefail
 
-          cat > settings.gradle <<'EOF'
-          pluginManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  gradlePluginPortal()
-              }
-          }
-          dependencyResolutionManagement {
-              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-              repositories {
-                  google()
-                  mavenCentral()
-              }
-          }
-          rootProject.name = 'PoolCoach'
-          include ':app'
-          EOF
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BT="$SDK/build-tools/35.0.0"
+          JAR="$SDK/platforms/android-35/android.jar"
 
-          cat > build.gradle <<'EOF'
-          plugins {
-              id 'com.android.application' version '8.7.3' apply false
-          }
-          EOF
+          mkdir -p build/classes build/dex output
 
-          cat > app/build.gradle <<'EOF'
-          plugins {
-              id 'com.android.application'
-          }
-          android {
-              namespace 'com.poolcoach.overlay'
-              compileSdk 35
-              defaultConfig {
-                  applicationId 'com.poolcoach.overlay'
-                  minSdk 26
-                  targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
-              }
-              compileOptions {
-                  sourceCompatibility JavaVersion.VERSION_17
-                  targetCompatibility JavaVersion.VERSION_17
-              }
-          }
-          EOF
+          sed 's/<manifest /<manifest package="com.poolcoach.overlay" /' AndroidManifest.xml > build/AndroidManifest.xml
 
-      - name: Compile APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+          "$BT/aapt2" link \
+            -I "$JAR" \
+            --manifest build/AndroidManifest.xml \
+            --min-sdk-version 26 \
+            --target-sdk-version 34 \
+            --version-code 1 \
+            --version-name 1.0 \
+            -o build/unsigned.apk
 
-      - name: Prepare APK
-        run: |
-          mkdir -p output
-          cp app/build/outputs/apk/debug/app-debug.apk output/Pool-Coach.apk
+          javac \
+            -source 8 \
+            -target 8 \
+            -classpath "$JAR" \
+            -d build/classes \
+            MainActivity.java OverlayService.java
+
+          "$BT/d8" \
+            --lib "$JAR" \
+            --min-api 26 \
+            --output build/dex \
+            $(find build/classes -name '*.class')
+
+          cd build/dex
+          zip -j ../unsigned.apk classes*.dex
+          cd ../..
+
+          "$BT/zipalign" -f 4 \
+            build/unsigned.apk build/aligned.apk
+
+          keytool -genkeypair \
+            -keystore build/debug.keystore \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          "$BT/apksigner" sign \
+            --ks build/debug.keystore \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out output/Pool-Coach.apk \
+            build/aligned.apk
+
+          "$BT/apksigner" verify \
+            --verbose output/Pool-Coach.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
