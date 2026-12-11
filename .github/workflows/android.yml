@@ -25,30 +25,14 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-          cache-disabled: true
 
       - name: Verify Android SDK
         run: |
-          echo "Android SDK: $ANDROID_HOME"
+          echo "SDK: $ANDROID_HOME"
           ls "$ANDROID_HOME/platforms"
           ls "$ANDROID_HOME/build-tools"
 
-      - name: Locate Android project
-        run: |
-          SETTINGS=$(find . -type f \
-            \( -name "settings.gradle" \
-            -o -name "settings.gradle.kts" \) \
-            | head -n 1)
-
-          if [ -z "$SETTINGS" ]; then
-            echo "Android project not found"
-            exit 1
-          fi
-
-          PROJECT_DIR=$(dirname "$SETTINGS")
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-      - name: Fix Gradle dependencies
+      - name: Fix Gradle configuration
         run: |
           mkdir -p "$HOME/.gradle/init.d"
 
@@ -79,56 +63,65 @@ jobs:
           }
 
           gradle.settingsEvaluated { settings ->
-              settings.pluginManagement.repositories.each { repo ->
-                  if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository &&
-                      (repo.url.host == 'dl.google.com' ||
-                       repo.url.host == 'maven.google.com')) {
-                      repo.content {
-                          excludeGroupByRegex('org[.]jetbrains([.].*)?')
-                      }
-                  }
+              def root = settings.settingsDir
+
+              if (new File(root, 'app/src/main/AndroidManifest.xml').exists() &&
+                  (new File(root, 'app/build.gradle').exists() ||
+                   new File(root, 'app/build.gradle.kts').exists()) &&
+                  settings.findProject(':app') == null) {
+                  settings.include(':app')
               }
           }
           EOF
 
-      - name: Check dependency connection
+      - name: Locate Android source
         run: |
-          curl -fIL --retry 3 \
-            --connect-timeout 20 \
-            --max-time 60 \
-            https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.20/kotlin-stdlib-jdk8-1.9.20.pom
-
-      - name: Build debug APK
-        run: |
-          cd "$PROJECT_DIR"
+          find . -name AndroidManifest.xml
 
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-          for attempt in 1 2 3; do
-            echo "Build attempt $attempt"
+          if [ -f app/src/main/AndroidManifest.xml ]; then
 
-            if gradle assembleDebug \
-              --no-daemon \
-              --console=plain \
-              --refresh-dependencies \
-              -Dorg.gradle.internal.http.connectionTimeout=60000 \
-              -Dorg.gradle.internal.http.socketTimeout=120000
-            then
-              exit 0
+            if [ -f app/build.gradle ] || \
+               [ -f app/build.gradle.kts ]; then
+
+              echo "BUILD_TASK=:app:assembleDebug" >> "$GITHUB_ENV"
+
+            else
+
+              mkdir -p src
+              cp -a app/src/. src/
+
+              echo "BUILD_TASK=:assembleDebug" >> "$GITHUB_ENV"
+
             fi
 
-            if [ "$attempt" -lt 3 ]; then
-              sleep 15
-            fi
-          done
+          elif [ -f src/main/AndroidManifest.xml ]; then
 
-          exit 1
+            echo "BUILD_TASK=:assembleDebug" >> "$GITHUB_ENV"
+
+          else
+
+            echo "ERROR: AndroidManifest.xml is missing."
+            echo "Upload the complete Android source project."
+            find . -maxdepth 4 -type f
+            exit 1
+
+          fi
+
+      - name: Build debug APK
+        run: |
+          gradle "$BUILD_TASK" \
+            --no-daemon \
+            --console=plain \
+            -Dorg.gradle.internal.http.connectionTimeout=60000 \
+            -Dorg.gradle.internal.http.socketTimeout=120000
 
       - name: Collect APK
         run: |
           mkdir -p apk-output
 
-          find "$PROJECT_DIR" -type f \
+          find . -type f \
             -name "*debug*.apk" \
             -path "*/build/outputs/apk/*" \
             -exec cp {} apk-output/ \;
