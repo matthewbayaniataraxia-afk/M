@@ -8,7 +8,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -20,14 +20,11 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK packages
+      - name: Verify Android SDK
         run: |
-          sdkmanager "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;34.0.0"
+          echo "Android SDK: $ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms"
+          ls "$ANDROID_HOME/build-tools"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -42,7 +39,7 @@ jobs:
             | head -n 1)
 
           if [ -z "$SETTINGS" ]; then
-            echo "ERROR: Android project not found."
+            echo "Android project not found"
             ls -la
             exit 1
           fi
@@ -56,23 +53,21 @@ jobs:
           cd "$PROJECT_DIR"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-          if [ -f gradlew ] && \
-             [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x gradlew
-            ./gradlew assembleDebug --stacktrace
+            ./gradlew assembleDebug --no-daemon --stacktrace
           else
-            gradle assembleDebug --stacktrace
+            gradle assembleDebug --no-daemon --stacktrace
           fi
 
-      - name: Find generated APK
+      - name: Collect APK
         run: |
           mkdir -p apk-output
           find "$PROJECT_DIR" -type f \
             -name "*debug*.apk" \
             -path "*/build/outputs/apk/*" \
             -exec cp {} apk-output/ \;
-
-          ls -lh apk-output/
+          ls -lh apk-output
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
