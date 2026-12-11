@@ -20,16 +20,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
       - name: Verify Android SDK
         run: |
           echo "Android SDK: $ANDROID_HOME"
           ls "$ANDROID_HOME/platforms"
           ls "$ANDROID_HOME/build-tools"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
 
       - name: Locate Android project
         run: |
@@ -48,26 +48,55 @@ jobs:
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
           echo "Project found: $PROJECT_DIR"
 
+      - name: Fix Android Gradle Plugin
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+
+          cat > "$HOME/.gradle/init.d/android-fix.gradle" <<'EOF'
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement {
+                  repositories {
+                      google()
+                      mavenCentral()
+                      gradlePluginPortal()
+                  }
+
+                  resolutionStrategy {
+                      eachPlugin {
+                          if (requested.id.id == 'com.android.application' ||
+                              requested.id.id == 'com.android.library') {
+                              if (requested.version == null) {
+                                  useVersion('8.6.1')
+                              }
+                          }
+                      }
+                  }
+              }
+          }
+          EOF
+
       - name: Build debug APK
         run: |
           cd "$PROJECT_DIR"
+
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
-            chmod +x gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
-          else
-            gradle assembleDebug --no-daemon --stacktrace
-          fi
+          gradle --version
+
+          gradle assembleDebug \
+            --no-daemon \
+            --console=plain
 
       - name: Collect APK
         run: |
           mkdir -p apk-output
+
           find "$PROJECT_DIR" -type f \
             -name "*debug*.apk" \
             -path "*/build/outputs/apk/*" \
             -exec cp {} apk-output/ \;
-          ls -lh apk-output
+
+          ls -lh apk-output/
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
