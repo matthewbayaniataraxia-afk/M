@@ -15,7 +15,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -25,12 +25,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-
-      - name: Verify Android SDK
-        run: |
-          echo "SDK: $ANDROID_HOME"
-          ls "$ANDROID_HOME/platforms"
-          ls "$ANDROID_HOME/build-tools"
 
       - name: Fix Gradle configuration
         run: |
@@ -48,7 +42,6 @@ jobs:
                       }
                       gradlePluginPortal()
                   }
-
                   resolutionStrategy {
                       eachPlugin {
                           if (requested.id.id == 'com.android.application' ||
@@ -64,7 +57,6 @@ jobs:
 
           gradle.settingsEvaluated { settings ->
               def root = settings.settingsDir
-
               if (new File(root, 'app/src/main/AndroidManifest.xml').exists() &&
                   (new File(root, 'app/build.gradle').exists() ||
                    new File(root, 'app/build.gradle.kts').exists()) &&
@@ -74,40 +66,57 @@ jobs:
           }
           EOF
 
-      - name: Locate Android source
+      - name: Fix Android source structure
         run: |
-          find . -name AndroidManifest.xml
-
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-          if [ -f app/src/main/AndroidManifest.xml ]; then
+          if [ -f src/main/AndroidManifest.xml ]; then
 
-            if [ -f app/build.gradle ] || \
-               [ -f app/build.gradle.kts ]; then
+            echo "BUILD_TASK=:assembleDebug" >> "$GITHUB_ENV"
 
-              echo "BUILD_TASK=:app:assembleDebug" >> "$GITHUB_ENV"
+          elif [ -f app/src/main/AndroidManifest.xml ] && \
+            { [ -f app/build.gradle ] || [ -f app/build.gradle.kts ]; }; then
 
-            else
+            echo "BUILD_TASK=:app:assembleDebug" >> "$GITHUB_ENV"
 
-              mkdir -p src
-              cp -a app/src/. src/
+          elif [ -f AndroidManifest.xml ]; then
 
-              echo "BUILD_TASK=:assembleDebug" >> "$GITHUB_ENV"
+            mkdir -p src/main/java
+            mkdir -p src/main/kotlin
 
-            fi
+            cp AndroidManifest.xml src/main/AndroidManifest.xml
 
-          elif [ -f src/main/AndroidManifest.xml ]; then
+            for dir in java kotlin res assets jniLibs; do
+              if [ -d "$dir" ]; then
+                mkdir -p "src/main/$dir"
+                cp -a "$dir/." "src/main/$dir/"
+              fi
+            done
 
+            find . -maxdepth 1 -type f -name '*.java' \
+              -exec cp {} src/main/java/ \;
+
+            find . -maxdepth 1 -type f -name '*.kt' \
+              -exec cp {} src/main/kotlin/ \;
+
+            echo "BUILD_TASK=:assembleDebug" >> "$GITHUB_ENV"
+
+          elif [ -f app/src/main/AndroidManifest.xml ]; then
+
+            mkdir -p src
+            cp -a app/src/. src/
             echo "BUILD_TASK=:assembleDebug" >> "$GITHUB_ENV"
 
           else
 
-            echo "ERROR: AndroidManifest.xml is missing."
-            echo "Upload the complete Android source project."
-            find . -maxdepth 4 -type f
+            echo "ERROR: Manifest not found"
+            git ls-files
             exit 1
 
           fi
+
+          echo "Android source files:"
+          find src app/src -type f 2>/dev/null || true
 
       - name: Build debug APK
         run: |
