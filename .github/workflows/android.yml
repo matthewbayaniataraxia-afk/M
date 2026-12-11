@@ -9,6 +9,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -24,6 +25,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+          cache-disabled: true
 
       - name: Verify Android SDK
         run: |
@@ -40,15 +42,13 @@ jobs:
 
           if [ -z "$SETTINGS" ]; then
             echo "Android project not found"
-            ls -la
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$SETTINGS")
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-          echo "Project found: $PROJECT_DIR"
 
-      - name: Fix Android Gradle Plugin
+      - name: Fix Gradle dependencies
         run: |
           mkdir -p "$HOME/.gradle/init.d"
 
@@ -56,8 +56,12 @@ jobs:
           gradle.beforeSettings { settings ->
               settings.pluginManagement {
                   repositories {
-                      google()
                       mavenCentral()
+                      google {
+                          content {
+                              excludeGroupByRegex('org[.]jetbrains([.].*)?')
+                          }
+                      }
                       gradlePluginPortal()
                   }
 
@@ -73,7 +77,26 @@ jobs:
                   }
               }
           }
+
+          gradle.settingsEvaluated { settings ->
+              settings.pluginManagement.repositories.each { repo ->
+                  if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository &&
+                      (repo.url.host == 'dl.google.com' ||
+                       repo.url.host == 'maven.google.com')) {
+                      repo.content {
+                          excludeGroupByRegex('org[.]jetbrains([.].*)?')
+                      }
+                  }
+              }
+          }
           EOF
+
+      - name: Check dependency connection
+        run: |
+          curl -fIL --retry 3 \
+            --connect-timeout 20 \
+            --max-time 60 \
+            https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.20/kotlin-stdlib-jdk8-1.9.20.pom
 
       - name: Build debug APK
         run: |
@@ -81,11 +104,25 @@ jobs:
 
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-          gradle --version
+          for attempt in 1 2 3; do
+            echo "Build attempt $attempt"
 
-          gradle assembleDebug \
-            --no-daemon \
-            --console=plain
+            if gradle assembleDebug \
+              --no-daemon \
+              --console=plain \
+              --refresh-dependencies \
+              -Dorg.gradle.internal.http.connectionTimeout=60000 \
+              -Dorg.gradle.internal.http.socketTimeout=120000
+            then
+              exit 0
+            fi
+
+            if [ "$attempt" -lt 3 ]; then
+              sleep 15
+            fi
+          done
+
+          exit 1
 
       - name: Collect APK
         run: |
